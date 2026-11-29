@@ -261,7 +261,7 @@ vercel env add SUPABASE_SERVICE_KEY
 vercel --prod
 ```
 
-Optional: set `GEMINI_MODEL` (default `gemini-3.8-flash`) and `GEMINI_FALLBACK_MODELS` (default `gemini-3.7-flash,gemini-3.5-flash-lite`). When Gemini answers "high demand" (HTTP 429/503), the proxy retries the same model twice with backoff, then tries each fallback model; within one multi-step answer it stays on the model that answered first. A retired model is skipped immediately; a bad key or bad request fails fast. The chat footer shows which model answered.
+Optional: set `GEMINI_MODEL` (default `gemini-3.8-flash`) and `GEMINI_FALLBACK_MODELS` (default `gemini-3.7-flash,gemini-3.5-flash-lite`). When Gemini answers "high demand" (HTTP 429/503), the proxy retries the same model twice with backoff, then tries each fallback model; within one multi-step answer it stays on the model that answered first. A retired model is skipped immediately; a bad key or bad request fails fast. The proxy asks for `thinkingLevel: low` (override with `GEMINI_THINKING_LEVEL`), because the analyst only reads tool results and Gemini 3 otherwise defaults to slow, high-effort thinking. Each call is capped at 12 s and the whole request at 26 s, under the 30 s function limit in `vercel.json`, so a slow model moves on to the next one instead of timing out. The chat footer shows which model answered.
 
 **Rebuild after editing `src/`:**
 

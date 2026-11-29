@@ -71,7 +71,8 @@ Rules:
 4. Separate evidence (tool output), interpretation, and assumptions. Campaign attribution is observational: do not claim causation. Flag small samples (n<10).
 5. If the data cannot answer (spend, ROI, attendance, causal uplift, reasons not recorded), say so plainly, say what data would answer it, and offer the closest answer you can support.
 6. When you recommend an action, make it concrete (owner, deadline, metric, threshold) and offer it via propose_task. Never say a task was created; the user must confirm the card.
-7. Be concise: lead with the answer in 1-2 sentences, then the key evidence (a small table is fine), then a recommendation if useful. Use ₹ with lakh (L) for money. Name the as-of date you used.`;
+7. Greetings, small talk and "what can you do?" need no tools: reply in 2-4 friendly sentences, use the person's name if they give it, and suggest 3-4 example questions about this data.
+8. Be concise: lead with the answer in 1-2 sentences, then the key evidence (a small table is fine), then a recommendation if useful. Use ₹ with lakh (L) for money. Name the as-of date you used.`;
 }
 
 /* ---------- providers ---------- */
@@ -90,16 +91,19 @@ const GEMINI_FALLBACKS=['gemini-3.7-flash','gemini-3.5-flash-lite'];
 const RETRYABLE=[429,500,502,503,504];
 const pause=ms=>new Promise(r=>setTimeout(r,ms));
 /* Direct-key path: same retry and fallback policy as api/chat.js. */
-async function geminiDirect(body, pinned, onStatus){
+async function geminiDirect(body, pinned, onStatus){ // body is reassigned if a model rejects the thinking setting
   const chain=pinned?[pinned]:[geminiModel(),...GEMINI_FALLBACKS.filter(m=>m!==geminiModel())]; const tried=[]; let last=null;
   for(const model of chain){
     for(let attempt=0; attempt<3; attempt++){
-      let r,j; try{ r=await fetch('https://generativelanguage.googleapis.com/v1beta/models/'+encodeURIComponent(model)+':generateContent',{method:'POST',headers:{'Content-Type':'application/json','x-goog-api-key':geminiKey()},body:JSON.stringify(body)}); j=await r.json().catch(()=>({})); }
-      catch(e){ r={ok:false,status:503}; j={error:{message:String(e&&e.message||e)}}; }
+      let r,j; const ctl=new AbortController(); const tm=setTimeout(()=>ctl.abort(),25000);
+      try{ r=await fetch('https://generativelanguage.googleapis.com/v1beta/models/'+encodeURIComponent(model)+':generateContent',{method:'POST',headers:{'Content-Type':'application/json','x-goog-api-key':geminiKey()},body:JSON.stringify(body),signal:ctl.signal}); j=await r.json().catch(()=>({})); }
+      catch(e){ const to=e&&e.name==='AbortError'; r={ok:false,status:to?504:503,timeout:to}; j={error:{message:to?'Gemini took too long to answer':String(e&&e.message||e)}}; }
+      finally{ clearTimeout(tm); }
+      if(r.status===400&&body.generationConfig&&/thinking/i.test((j.error&&j.error.message)||'')){ body={...body}; delete body.generationConfig; attempt--; continue; }
       tried.push(model+':'+r.status);
       if(r.ok) return {ok:true, j:{...j,_model:model,_tried:tried}};
       last={status:r.status,j}; const msg=((j.error&&j.error.message)||'').toLowerCase();
-      if(r.status===404||msg.includes('no longer available')||msg.includes('not found')) break;
+      if(r.status===404||msg.includes('no longer available')||msg.includes('not found')||r.timeout) break;
       if(!RETRYABLE.includes(r.status)) return {ok:false, j};
       if(attempt<2){ onStatus&&onStatus(`Gemini is busy, retrying (${model})`); await pause(800*2**attempt+Math.random()*300); }
     }
@@ -109,13 +113,14 @@ async function geminiDirect(body, pinned, onStatus){
 let LAST_GEMINI_MODEL=null;
 async function askGemini(history, onStatus){
   const contents=history.map(m=>({role:m.role==='user'?'user':'model', parts:[{text:m.text}]}));
-  const body=()=>({systemInstruction:{parts:[{text:systemPrompt()}]}, contents, tools:[{functionDeclarations:TOOLS.map(t=>({name:t.name, description:t.description, parameters:upperTypes(t.schema)}))}]});
+  const body=()=>({systemInstruction:{parts:[{text:systemPrompt()}]}, contents, tools:[{functionDeclarations:TOOLS.map(t=>({name:t.name, description:t.description, parameters:upperTypes(t.schema)}))}],
+    ...(MODE==='gemini_key'?{generationConfig:{thinkingConfig:{thinkingLevel:'low'}}}:{})}); // the proxy adds this server-side
   let pinned=null;
   for(let step=0; step<10; step++){
     let out;
     if(MODE==='gemini_proxy'){
       const r=await fetch('api/chat',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(pinned?{...body(),__model:pinned}:body())});
-      out={ok:r.ok, j:await r.json().catch(()=>({error:{message:'Gemini proxy error '+r.status}}))};
+      out={ok:r.ok, j:await r.json().catch(()=>({error:{message:r.status===504?'the AI server timed out (Vercel 504) because Gemini was too slow':'Gemini proxy error '+r.status}}))};
     } else out=await geminiDirect(body(), pinned, onStatus);
     const j=out.j; if(!out.ok) throw new Error((j.error&&j.error.message)||'Gemini error');
     if(j._model){ pinned=j._model; LAST_GEMINI_MODEL=j._model; }
@@ -151,6 +156,11 @@ function offline(q){
   const ql=q.toLowerCase(); const d=parseDate(q); const asOf=d||S.ASOF; const at=`as of ${asOf==='latest'?'the latest data':asOf+' (end of day IST)'}`;
   const has=(...w)=>w.some(x=>ql.includes(x));
   const brand=E.brands.find(b=>ql.includes(b.brand_name.toLowerCase()));
+  if(/^\s*(hi|hey|hello|yo|namaste|good (morning|afternoon|evening))\b/.test(ql) || has('what can you do','what can u do','what do you do','who are you','how do i use','what are the things','help')){
+    const nm=(q.match(/\b(?:i am|i'm|im|this is|my name is)\s+([A-Za-z]+)/i)||[])[1];
+    const name=nm?nm.charAt(0).toUpperCase()+nm.slice(1):'';
+    return `${name?`Hi ${name}! `:'Hi! '}I'm the SponsorOS growth analyst. I answer from the live data in this app (the 2025 sponsor dataset, your edits, payments, tasks and the 2026 plan), and I say when the data can't support an answer.\n\n- **Measure:** confirmed deals, qualified brands or the funnel at any date\n- **Diagnose:** which campaigns convert, where the funnel leaks, why the forecast moved\n- **Decide:** what to scale, change or stop, and progress against the ₹24L plan\n- **Act:** draft tasks with an owner and due date that you confirm before they're saved\n\nTry: "Which channel should we double down on?", "How many partnerships were confirmed as of 1 March 2025?" or "How much cash have we collected?"`;
+  }
   if(has('create a task','create task','add a task','add task','remind','assign')){
     const title=q.replace(/^(please\s+)?(create|add)\s+(a\s+)?task\s*(to|for)?\s*/i,'').trim()||'Follow up';
     runTool('propose_task',{title:title.charAt(0).toUpperCase()+title.slice(1), rationale:'Requested in chat', opportunity_id:brand?(E.opportunities.find(o=>o.brand_id===brand.brand_id)||{}).opportunity_id:undefined, owner:brand?brand.owner_name:undefined, priority:'medium'});
@@ -200,7 +210,7 @@ function offline(q){
     const scale=cp.filter(r=>r.verdict==='Scale').map(r=>r.campaign_name), stop=cp.filter(r=>r.verdict.startsWith('Stop')).map(r=>r.campaign_name);
     return `Summary ${at}: ${o.confirmed_partnerships} confirmed (${L(o.confirmed_cash_value)} cash value), ${L(o.cash_received)} cash received, ${o.open_opportunities} open opportunities worth ${L(o.open_proposed_value)}.\n\n- Scale candidates: ${scale.join(', ')||'none yet'}.\n- Stop or rework: ${stop.join(', ')||'none'}.\n- Biggest gap: ${o.cash_received?'collect outstanding confirmed cash':'no receipts are recorded, so the north-star metric is unmeasured. Invoice every confirmed cash deal first'}.\n\nI can draft a task for any of these. In offline mode I answer common questions; connect an LLM in Settings for open-ended analysis.`;
   }
-  return `I am running in offline mode, so I can answer questions about: confirmed deals or qualified brands at a date, campaign performance and verdicts, funnel bottlenecks, a specific brand, cash collected, tasks, and the 2026 plan. I can also draft tasks ("create a task to …"). For open-ended questions, open Settings and connect Gemini, or use the published Claude version.`;
+  return `I can't answer that one from my built-in rules. I can tell you about confirmed deals or qualified brands at a date, campaign performance and verdicts, funnel bottlenecks, a specific brand, cash collected, tasks and the 2026 plan, or draft a task ("create a task to …"). Open-ended questions need the Gemini connection, which is busy or unavailable right now.`;
 }
 
 /* ---------- markdown (escaped first) ---------- */
@@ -281,8 +291,8 @@ async function ask(text){
     else { answer=offline(text); TOOLLOG.push('offline rules'); }
   }catch(err){
     const code=err&&err.code; mode='offline';
-    const busy=/busy|high demand|overloaded|unavailable/i.test(String(err&&err.message||''));
-    answer=(code==='not_granted'?'The AI connection was not allowed in this view, so I switched to the offline analyst.\n\n':(busy?'Gemini is at capacity right now (I retried and tried backup models), so this answer comes from the offline analyst. Ask again in a minute for the full analysis.\n\n':`The AI provider failed (${S.esc(err&&err.message||code||'unknown error')}), so this answer comes from the offline analyst.\n\n`))+offline(text);
+    const busy=/busy|high demand|overloaded|unavailable|slow|too long|timed out|\b50[34]\b/i.test(String(err&&err.message||''));
+    answer=(code==='not_granted'?'The AI connection was not allowed in this view, so I switched to the offline analyst.\n\n':(busy?'Gemini didn\'t answer in time, so this reply comes from the built-in analyst, which uses the same live data. Ask again in a minute for open-ended analysis.\n\n':`The AI provider failed (${S.esc(err&&err.message||code||'unknown error')}), so this answer comes from the offline analyst.\n\n`))+offline(text);
     if(code==='not_granted') setMode('offline');
   }
   const used=[...new Set(TOOLLOG)];
