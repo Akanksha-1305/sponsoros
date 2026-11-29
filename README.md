@@ -261,7 +261,7 @@ vercel env add SUPABASE_SERVICE_KEY
 vercel --prod
 ```
 
-Optional: set `GEMINI_MODEL` (default `gemini-2.5-flash`).
+Optional: set `GEMINI_MODEL` (default `gemini-3.8-flash`) and `GEMINI_FALLBACK_MODELS` (default `gemini-3.7-flash,gemini-3.5-flash-lite`). When Gemini answers "high demand" (HTTP 429/503), the proxy retries the same model twice with backoff, then tries each fallback model; within one multi-step answer it stays on the model that answered first. A retired model is skipped immediately; a bad key or bad request fails fast. The chat footer shows which model answered.
 
 **Rebuild after editing `src/`:**
 
@@ -278,7 +278,7 @@ The status column separates what is built and tested in this repo from what depe
 | Tool | Role in this project | Plan | Status in this repo |
 |---|---|---|---|
 | **VS Code** | Editing, version control, tasks (`.vscode/tasks.json`: build app, verify metrics, build slides) | Free | Config included |
-| **Google AI Studio** (Gemini `gemini-2.5-flash`) | Embedded analyst LLM with function calling, via `api/chat.js` or a key pasted in Settings | Free tier | Implemented; needs a `GEMINI_API_KEY` |
+| **Google AI Studio** (Gemini `gemini-3.8-flash`) | Embedded analyst LLM with function calling, via `api/chat.js` or a key pasted in Settings | Free tier | Implemented; needs a `GEMINI_API_KEY` |
 | **Supabase** | Persistent workspace storage (table in `supabase/schema.sql`), through `api/state.js` so keys stay server-side | Free | Implemented and tested against a mocked API; **not yet tested against a live project** |
 | **Vercel** | Hosting the single-page app and the two serverless functions (`vercel.json`) | Hobby (free) | Config included; you run the deploy |
 | **Lovable** | Not used for this build: the app is hand-built plain HTML/JS because the engine and analyst needed exact control over the funnel maths. If you want a Lovable version, point it at `src/engine.js` and the metrics tables in section 3. | n/a | Not used |

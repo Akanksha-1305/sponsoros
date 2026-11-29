@@ -1,18 +1,48 @@
 // Vercel serverless proxy for the SponsorOS analyst (Gemini function calling).
-// Set GEMINI_API_KEY (and optionally GEMINI_MODEL) in Vercel project settings. The key never reaches the browser.
-// The browser sends a standard generateContent body (systemInstruction, contents, tools); tools execute client-side
-// against the same analytics engine as the dashboard, so the model never sees anything it did not ask for.
+// Env (Vercel project settings): GEMINI_API_KEY (required), GEMINI_MODEL (primary),
+// GEMINI_FALLBACK_MODELS (comma-separated, tried in order when the primary is overloaded or unavailable).
+// The key never reaches the browser. Tools execute client-side against the same analytics engine as the dashboard.
+const RETRYABLE = new Set([429, 500, 502, 503, 504]);
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+
 export default async function handler(req, res) {
   if (req.method === 'GET') return res.status(405).json({ ok: true, note: 'POST a Gemini generateContent body' });
   if (req.method !== 'POST') return res.status(405).json({ error: 'POST only' });
   const key = process.env.GEMINI_API_KEY;
   if (!key) return res.status(503).json({ error: { message: 'GEMINI_API_KEY is not set on the server' } });
-  const model = process.env.GEMINI_MODEL || 'gemini-2.5-flash';
-  const body = typeof req.body === 'string' ? JSON.parse(req.body) : req.body;
+
+  const primary = process.env.GEMINI_MODEL || 'gemini-3.8-flash';
+  const fallbacks = (process.env.GEMINI_FALLBACK_MODELS || 'gemini-3.7-flash,gemini-3.5-flash-lite')
+    .split(',').map(s => s.trim()).filter(Boolean);
+  const body = typeof req.body === 'string' ? JSON.parse(req.body) : { ...req.body };
+  // Within one multi-step tool conversation the browser pins the model that answered step 1,
+  // because thought signatures from one model should not be replayed to another.
+  const pinned = typeof body.__model === 'string' ? body.__model : null;
+  delete body.__model;
   if (JSON.stringify(body).length > 400000) return res.status(413).json({ error: { message: 'Request too large' } });
-  const r = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`, {
-    method: 'POST', headers: { 'Content-Type': 'application/json', 'x-goog-api-key': key }, body: JSON.stringify(body)
-  });
-  const j = await r.json();
-  res.status(r.status).json(j);
+
+  const chain = pinned ? [pinned] : [primary, ...fallbacks.filter(m => m !== primary)];
+  const tried = [];
+  let last = null;
+  for (const model of chain) {
+    for (let attempt = 0; attempt < 3; attempt++) {
+      let r, j;
+      try {
+        r = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`, {
+          method: 'POST', headers: { 'Content-Type': 'application/json', 'x-goog-api-key': key }, body: JSON.stringify(body)
+        });
+        j = await r.json().catch(() => ({}));
+      } catch (e) { r = { ok: false, status: 503 }; j = { error: { message: String(e && e.message || e) } }; }
+      tried.push(`${model}:${r.status}`);
+      if (r.ok) { res.setHeader('x-gemini-model', model); return res.status(200).json({ ...j, _model: model, _tried: tried }); }
+      last = { status: r.status, j };
+      const msg = (j.error && j.error.message || '').toLowerCase();
+      const unavailable = r.status === 404 || msg.includes('no longer available') || msg.includes('not found');
+      if (unavailable) break;                          // this model is gone: next model, no retry
+      if (!RETRYABLE.has(r.status)) return res.status(r.status).json({ ...j, _tried: tried }); // bad key, bad request: stop
+      if (attempt < 2) await sleep(800 * 2 ** attempt + Math.random() * 300); // 0.8s, 1.6s (+ jitter)
+    }
+  }
+  return res.status(last ? last.status : 503).json({ ...(last ? last.j : {}), _tried: tried,
+    error: { message: `All Gemini models are busy or unavailable right now (${tried.join(', ')}). Try again in a minute.` } });
 }

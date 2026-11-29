@@ -1092,7 +1092,7 @@ window.SponsorOS={E, get ASOF(){return ASOF;}, get VIEW(){return VIEW;}, get LOC
    Providers, in order: Claude (claude.ai artifact runtime) -> Gemini via /api/chat (Vercel) -> Gemini with a user key -> offline analyst. */
 (function(){
 const S = window.SponsorOS, E = S.E, $ = q=>document.querySelector(q);
-const CHAT_KEY='sponsoros.chat.v1', KEY_KEY='sponsoros.geminiKey';
+const CHAT_KEY='sponsoros.chat.v1', KEY_KEY='sponsoros.geminiKey', MODEL_KEY='sponsoros.geminiModel', DEFAULT_GEMINI='gemini-3.8-flash';
 let CHAT = (()=>{ try{ return JSON.parse(localStorage.getItem(CHAT_KEY)||'null')||{messages:[],proposals:{}}; }catch(e){ return {messages:[],proposals:{}}; } })();
 const saveChat=()=>{ try{ localStorage.setItem(CHAT_KEY, JSON.stringify(CHAT)); }catch(e){} };
 const asOfArg = a => (a && a.as_of) ? a.as_of : S.ASOF;
@@ -1166,6 +1166,7 @@ Rules:
 /* ---------- providers ---------- */
 let MODE='offline', sample=null, proxyOK=false;
 function geminiKey(){ try{ return localStorage.getItem(KEY_KEY)||''; }catch(e){ return ''; } }
+function geminiModel(){ try{ return localStorage.getItem(MODEL_KEY)||DEFAULT_GEMINI; }catch(e){ return DEFAULT_GEMINI; } }
 function setMode(m){ MODE=m; $('#chatMode').textContent = ({claude:'Claude, reading live app data through 16 tools', gemini_proxy:'Gemini (server proxy), reading live app data through tools', gemini_key:'Gemini (your API key), reading live app data through tools', offline:'Offline analyst: deterministic answers from live data. Connect an LLM in Settings for open questions.'})[m]; }
 async function detect(){
   setMode('offline');
@@ -1174,14 +1175,39 @@ async function detect(){
   if(geminiKey()) setMode('gemini_key');
 }
 function upperTypes(s){ if(Array.isArray(s)) return s.map(upperTypes); if(s&&typeof s==='object'){ const o={}; for(const [k,v] of Object.entries(s)) o[k]= k==='type'&&typeof v==='string'? v.toUpperCase() : upperTypes(v); return o; } return s; }
+const GEMINI_FALLBACKS=['gemini-3.7-flash','gemini-3.5-flash-lite'];
+const RETRYABLE=[429,500,502,503,504];
+const pause=ms=>new Promise(r=>setTimeout(r,ms));
+/* Direct-key path: same retry and fallback policy as api/chat.js. */
+async function geminiDirect(body, pinned, onStatus){
+  const chain=pinned?[pinned]:[geminiModel(),...GEMINI_FALLBACKS.filter(m=>m!==geminiModel())]; const tried=[]; let last=null;
+  for(const model of chain){
+    for(let attempt=0; attempt<3; attempt++){
+      let r,j; try{ r=await fetch('https://generativelanguage.googleapis.com/v1beta/models/'+encodeURIComponent(model)+':generateContent',{method:'POST',headers:{'Content-Type':'application/json','x-goog-api-key':geminiKey()},body:JSON.stringify(body)}); j=await r.json().catch(()=>({})); }
+      catch(e){ r={ok:false,status:503}; j={error:{message:String(e&&e.message||e)}}; }
+      tried.push(model+':'+r.status);
+      if(r.ok) return {ok:true, j:{...j,_model:model,_tried:tried}};
+      last={status:r.status,j}; const msg=((j.error&&j.error.message)||'').toLowerCase();
+      if(r.status===404||msg.includes('no longer available')||msg.includes('not found')) break;
+      if(!RETRYABLE.includes(r.status)) return {ok:false, j};
+      if(attempt<2){ onStatus&&onStatus(`Gemini is busy, retrying (${model})`); await pause(800*2**attempt+Math.random()*300); }
+    }
+  }
+  return {ok:false, j:{...(last?last.j:{}), error:{message:`All Gemini models are busy or unavailable right now (${tried.join(', ')}). Try again in a minute.`}}};
+}
+let LAST_GEMINI_MODEL=null;
 async function askGemini(history, onStatus){
   const contents=history.map(m=>({role:m.role==='user'?'user':'model', parts:[{text:m.text}]}));
-  const body=()=>({systemInstruction:{parts:[{text:systemPrompt()}]}, contents, tools:[{functionDeclarations:TOOLS.map(t=>({name:t.name, description:t.description, parameters:upperTypes(t.schema)}))}], generationConfig:{temperature:0.2}});
+  const body=()=>({systemInstruction:{parts:[{text:systemPrompt()}]}, contents, tools:[{functionDeclarations:TOOLS.map(t=>({name:t.name, description:t.description, parameters:upperTypes(t.schema)}))}]});
+  let pinned=null;
   for(let step=0; step<10; step++){
-    let r;
-    if(MODE==='gemini_proxy') r=await fetch('api/chat',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body())});
-    else r=await fetch('https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent',{method:'POST',headers:{'Content-Type':'application/json','x-goog-api-key':geminiKey()},body:JSON.stringify(body())});
-    const j=await r.json(); if(!r.ok) throw new Error((j.error&&j.error.message)||('Gemini error '+r.status));
+    let out;
+    if(MODE==='gemini_proxy'){
+      const r=await fetch('api/chat',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(pinned?{...body(),__model:pinned}:body())});
+      out={ok:r.ok, j:await r.json().catch(()=>({error:{message:'Gemini proxy error '+r.status}}))};
+    } else out=await geminiDirect(body(), pinned, onStatus);
+    const j=out.j; if(!out.ok) throw new Error((j.error&&j.error.message)||'Gemini error');
+    if(j._model){ pinned=j._model; LAST_GEMINI_MODEL=j._model; }
     const c=j.candidates&&j.candidates[0]&&j.candidates[0].content; if(!c||!c.parts) throw new Error('Empty response from Gemini');
     const calls=c.parts.filter(p=>p.functionCall);
     if(!calls.length) return c.parts.map(p=>p.text||'').join('').trim();
@@ -1336,19 +1362,20 @@ async function ask(text){
   const box=$('#msgs'); const live=document.createElement('div'); live.className='msg bot typing'; live.textContent='Checking the data…'; box.appendChild(live); box.scrollTop=box.scrollHeight;
   PENDING=[]; TOOLLOG=[];
   const history=CHAT.messages.slice(-12).map(m=>({role:m.role, text:m.text}));
-  const status=n=>{ live.textContent=`Checking ${n.replace(/_/g,' ')}…`; };
-  let answer, mode=MODE;
+  const status=n=>{ live.textContent=n.startsWith('Gemini is busy')?n+'…':`Checking ${n.replace(/_/g,' ')}…`; };
+  let answer, mode=MODE; LAST_GEMINI_MODEL=null;
   try{
     if(MODE==='claude') answer=await askClaude(history,status,t=>{ if(t&&t!=='Thinking...'){ live.classList.remove('typing'); live.innerHTML=md(t); box.scrollTop=box.scrollHeight; } });
     else if(MODE==='gemini_proxy'||MODE==='gemini_key') answer=await askGemini(history,status);
     else { answer=offline(text); TOOLLOG.push('offline rules'); }
   }catch(err){
     const code=err&&err.code; mode='offline';
-    answer=(code==='not_granted'?'The AI connection was not allowed in this view, so I switched to the offline analyst.\n\n':`The AI provider failed (${S.esc(err&&err.message||code||'unknown error')}), so this answer comes from the offline analyst.\n\n`)+offline(text);
+    const busy=/busy|high demand|overloaded|unavailable/i.test(String(err&&err.message||''));
+    answer=(code==='not_granted'?'The AI connection was not allowed in this view, so I switched to the offline analyst.\n\n':(busy?'Gemini is at capacity right now (I retried and tried backup models), so this answer comes from the offline analyst. Ask again in a minute for the full analysis.\n\n':`The AI provider failed (${S.esc(err&&err.message||code||'unknown error')}), so this answer comes from the offline analyst.\n\n`))+offline(text);
     if(code==='not_granted') setMode('offline');
   }
   const used=[...new Set(TOOLLOG)];
-  CHAT.messages.push({role:'assistant', text:answer||'(no answer)', tools:used, proposals:PENDING.slice(), as_of:S.ASOF, mode:({claude:'Claude',gemini_proxy:'Gemini',gemini_key:'Gemini',offline:'Offline analyst'})[mode]});
+  CHAT.messages.push({role:'assistant', text:answer||'(no answer)', tools:used, proposals:PENDING.slice(), as_of:S.ASOF, mode:mode.startsWith('gemini')&&LAST_GEMINI_MODEL?LAST_GEMINI_MODEL:({claude:'Claude',gemini_proxy:'Gemini',gemini_key:'Gemini',offline:'Offline analyst'})[mode]});
   saveChat(); BUSY=false; $('#chatSend').disabled=false; renderChat();
 }
 window.askAnalyst=ask;
@@ -1359,10 +1386,10 @@ $('#chatSettings').onclick=()=>{
   const dlg=document.getElementById('dlg'); document.getElementById('dlgTitle').textContent='Analyst settings';
   document.getElementById('dlgBody').innerHTML=`<p>Current mode: <strong>${S.esc($('#chatMode').textContent)}</strong></p>
   <p class="hint">Inside claude.ai the analyst uses Claude automatically. On a self-hosted copy it uses the <code>/api/chat</code> Gemini proxy if deployed (see README). Otherwise you can paste a Google AI Studio key; it is stored only in this browser and sent only to Google. Without either, the offline analyst answers common questions deterministically.</p>
-  <form class="form" id="ks"><label class="full">Gemini API key<input name="key" type="password" value="${S.esc(geminiKey())}" placeholder="AIza…"></label>
+  <form class="form" id="ks"><label class="full">Gemini API key<input name="key" type="password" value="${S.esc(geminiKey())}" placeholder="AIza…"></label><label class="full">Gemini model (for your own key; the server proxy uses GEMINI_MODEL)<input name="model" value="${S.esc(geminiModel())}"></label>
   <div class="actions"><button type="button" class="btn" id="ksClear">Remove key</button><button class="btn primary">Save key</button></div></form>`;
   dlg.showModal();
-  document.getElementById('ks').onsubmit=e=>{ e.preventDefault(); try{ localStorage.setItem(KEY_KEY, new FormData(e.target).get('key').trim()); }catch(x){} dlg.close(); if(MODE!=='claude'&&MODE!=='gemini_proxy') setMode(geminiKey()?'gemini_key':'offline'); };
+  document.getElementById('ks').onsubmit=e=>{ e.preventDefault(); try{ const f=new FormData(e.target); localStorage.setItem(KEY_KEY, f.get('key').trim()); localStorage.setItem(MODEL_KEY, (f.get('model')||'').trim()||DEFAULT_GEMINI); }catch(x){} dlg.close(); if(MODE!=='claude'&&MODE!=='gemini_proxy') setMode(geminiKey()?'gemini_key':'offline'); };
   document.getElementById('ksClear').onclick=()=>{ try{ localStorage.removeItem(KEY_KEY); }catch(x){} dlg.close(); if(MODE==='gemini_key') setMode('offline'); };
 };
 window.SponsorOSAI={TOOLS, runTool, offline, systemPrompt};
