@@ -6,7 +6,7 @@ Author: **Akanksha** (add your surname before submitting)
 | Deliverable | Where |
 |---|---|
 | Three-slide strategy (PDF) | `slides/RISA_Growth_APM_Sponsorship_Akanksha.pdf` (source: `slides/slides.html`, build: `python3 scripts/build_slides.py --url <your live link>`) |
-| Working product: dashboard, campaign and task management, collections ledger, embedded AI analyst | Live: https://claude.ai/artifact/DoHzsuh9KGXbiHKboMWByk. Vercel deployment: **TODO, add URL after `vercel --prod`** (also: open `index.html` directly, or the claude.ai artifact link once shared) |
+| Working product: dashboard, campaign and task management, collections ledger, embedded AI analyst | Live: https://sponsoros-liard.vercel.app/
 | README: research, assumptions, calculations, framework, setup, tools, limitations | this file |
 
 The whole product is one self-contained file, `index.html`, built from `src/`. It needs no server or install and runs from a link, from Vercel or GitHub Pages, or straight from disk.
@@ -209,10 +209,9 @@ The source data is never mutated. User changes are an append-only layer: new his
 
 **Providers,** picked automatically in this order:
 
-1. **Claude**, when the app is opened at the claude.ai link (uses the artifact runtime's `sample` capability).
-2. **Gemini via `/api/chat`**, when deployed to Vercel with `GEMINI_API_KEY` set.
-3. **Gemini with a key** pasted in Settings. The key is stored only in that browser and sent only to Google.
-4. **Offline analyst.** A deterministic router over the same tools that answers the common question types (counts as of a date, campaigns, bottlenecks, a brand, cash, tasks, plan, data gaps, drafting tasks) and says plainly when a question needs an LLM.
+1. **Gemini via `/api/chat`**, when deployed to Vercel with `GEMINI_API_KEY` set.
+2. **Gemini with a key** pasted in Settings. The key is stored only in that browser and sent only to Google.
+3. **Offline analyst.** A deterministic router over the same tools that answers the common question types (counts as of a date, campaigns, bottlenecks, a brand, cash, tasks, plan, data gaps, drafting tasks) and says plainly when a question needs an LLM.
 
 The chat footer shows which tools were checked, the as-of date and the mode, for every answer.
 
