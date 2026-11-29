@@ -1,0 +1,4 @@
+{ "version": "2.0.0", "tasks": [
+  { "label": "Build app (index.html)", "type": "shell", "command": "python3 scripts/build_app.py", "group": "build" },
+  { "label": "Verify metrics vs pandas", "type": "shell", "command": "python3 scripts/verify_metrics.py" },
+  { "label": "Build slides PDF", "type": "shell", "command": "python3 scripts/build_slides.py" } ] }

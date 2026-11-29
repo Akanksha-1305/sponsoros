@@ -1,0 +1,1 @@
+{ "editor.formatOnSave": false, "files.exclude": { "**/__pycache__": true }, "python.defaultInterpreterPath": "python3" }
